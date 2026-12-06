@@ -6,19 +6,28 @@
 // tracking the protocol, its chains and its category. No protocol name is
 // special-cased anywhere: one function scores every row.
 //
-// The value model, radar-2:
-//   implied = TVL x categoryMultiple x growthFactor x maturityFactor x breadthFactor
+// The value model, radar-3:
+//   implied = TVL x categoryMultiple x chainFactor x growthFactor x maturityFactor x breadthFactor
 // - categoryMultiple is calibrated from the snapshot itself: the median
 //   market-cap/TVL ratio of the category's live-token protocols, shrunk toward
 //   the global median by the peer count, then clamped. A category with no live
-//   peers takes the global median.
+//   peers takes the global median. Radar-3 shrinks less than radar-2 did
+//   (2 pseudo-peers, not 4): the grade log's sweep found the stronger shrink
+//   was diluting real per-category signal (GRADELOG.md, iteration 2).
+// - chainFactor is the same calibration one level down: the median ratio of
+//   live-token protocols whose primary chain is this protocol's primary
+//   chain, shrunk the same way and expressed as a multiple of the global
+//   median, clamped to [0.5, 2]. Where a protocol lives carries its own
+//   valuation pattern, and the grade log found it improves both halves of
+//   the split under both the standard and a leave-one-out grade.
 // - growthFactor rewards a protocol whose TVL is growing this week and
 //   discounts a shrinking one, with the raw change clamped first.
 // - maturityFactor rises with the protocol's age: a launch years in the making
 //   is a different claim from last month's pool.
-// - breadthFactor is 1 for every row in radar-2: a per-chain premium was
-//   tested against the local grade and dropped (GRADELOG.md, step 3) — it made
-//   the model's implied values worse on both halves of the live-token split.
+// - breadthFactor is 1 for every row: a per-chain-count premium was tested
+//   against the local grade and dropped (GRADELOG.md, step 3) — it made the
+//   model's implied values worse on both halves of the live-token split.
+//   The chainFactor is a different mechanism (which chain, not how many).
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -48,6 +57,9 @@ export interface ModelConstants {
   multiple_floor: number;
   multiple_cap: number;
   shrink_peers: number;
+  chain_shrink_peers: number;
+  chain_multiple_floor: number;
+  chain_multiple_cap: number;
   growth_weight: number;
   growth_min_pct: number;
   growth_max_pct: number;
@@ -64,7 +76,10 @@ export interface ModelConstants {
 export const MODEL: ModelConstants = {
   multiple_floor: 0.04,
   multiple_cap: 1.25,
-  shrink_peers: 4,
+  shrink_peers: 2,
+  chain_shrink_peers: 8,
+  chain_multiple_floor: 0.5,
+  chain_multiple_cap: 2,
   growth_weight: 0.6,
   growth_min_pct: -50,
   growth_max_pct: 100,
@@ -79,7 +94,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 
 /** How many early (below-floor) protocols the board adds to the watchlist's 40. */
 export const EARLY_ROWS = 180;
@@ -87,10 +102,11 @@ export const EARLY_ROWS = 180;
 /** How many live-token protocols the dashboard's Live view carries, by market cap. */
 export const LIVE_ROWS = 30;
 
-/** Calibrated multiples: one global median and one shrunk median per category. */
+/** Calibrated multiples: one global median, one shrunk median per category, one shrunk ratio per primary chain. */
 export interface Calibration {
   global_multiple: number;
   by_category: Map<string, { multiple: number; peers: number }>;
+  by_chain: Map<string, { multiple: number; peers: number }>;
 }
 
 let calibration: Calibration | null = null;
@@ -124,6 +140,7 @@ export function isPreToken(p: SnapshotProtocol): boolean {
 export function calibrate(snapshot: Snapshot): Calibration {
   const global: number[] = [];
   const pools = new Map<string, number[]>();
+  const chainPools = new Map<string, number[]>();
   for (const p of snapshot.protocols) {
     if (!recordsToken(p) || p.mcap_usd === null || p.mcap_usd <= 0 || p.tvl_usd <= 0) continue;
     const ratio = p.mcap_usd / p.tvl_usd;
@@ -133,6 +150,12 @@ export function calibrate(snapshot: Snapshot): Calibration {
       const pool = pools.get(p.category) ?? [];
       pool.push(ratio);
       pools.set(p.category, pool);
+    }
+    const primary = p.chains.length > 0 ? p.chains[0]! : null;
+    if (primary !== null) {
+      const pool = chainPools.get(primary) ?? [];
+      pool.push(ratio);
+      chainPools.set(primary, pool);
     }
   }
   const globalMed = median(global) || 0.2;
@@ -144,9 +167,18 @@ export function calibrate(snapshot: Snapshot): Calibration {
       peers: pool.length,
     });
   }
+  const byChain = new Map<string, { multiple: number; peers: number }>();
+  for (const [chain, pool] of chainPools) {
+    const shrunk = (pool.length * median(pool) + MODEL.chain_shrink_peers * globalMed) / (pool.length + MODEL.chain_shrink_peers);
+    byChain.set(chain, {
+      multiple: clamp(shrunk / globalMed, MODEL.chain_multiple_floor, MODEL.chain_multiple_cap),
+      peers: pool.length,
+    });
+  }
   calibration = {
     global_multiple: clamp(globalMed, MODEL.multiple_floor, MODEL.multiple_cap),
     by_category: byCategory,
+    by_chain: byChain,
   };
   return calibration;
 }
@@ -175,6 +207,8 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
 export interface Factors {
   multiple: number;
   peers: number;
+  chain_factor: number;
+  chain_peers: number;
   growth_factor: number;
   maturity_factor: number;
   breadth_factor: number;
@@ -195,9 +229,12 @@ export function factorsOf(p: SnapshotProtocol, snapshot: Snapshot, cal: Calibrat
       ? MODEL.unknown_age_factor
       : MODEL.maturity_base + MODEL.maturity_span * Math.sqrt(Math.min(age, MODEL.maturity_days) / MODEL.maturity_days);
   const extraChains = clamp(p.chains.length - 1, 0, MODEL.breadth_max_extra);
+  const chainHit = p.chains.length > 0 ? cal.by_chain.get(p.chains[0]!) : undefined;
   return {
     multiple,
     peers,
+    chain_factor: chainHit !== undefined ? chainHit.multiple : 1,
+    chain_peers: chainHit !== undefined ? chainHit.peers : 0,
     growth_factor: growth,
     maturity_factor: maturity,
     breadth_factor: 1 + MODEL.breadth_per_chain * extraChains,
@@ -209,7 +246,7 @@ export function factorsOf(p: SnapshotProtocol, snapshot: Snapshot, cal: Calibrat
 export function impliedValue(p: SnapshotProtocol, snapshot: Snapshot): number {
   const cal = calibration ?? calibrate(snapshot);
   const f = factorsOf(p, snapshot, cal);
-  return Math.max(1, Math.round(p.tvl_usd * f.multiple * f.growth_factor * f.maturity_factor * f.breadth_factor));
+  return Math.max(1, Math.round(p.tvl_usd * f.multiple * f.chain_factor * f.growth_factor * f.maturity_factor * f.breadth_factor));
 }
 
 /** Implied value under one ablation of the model, for the local grade log. */
@@ -219,7 +256,7 @@ export function impliedValueVariant(p: SnapshotProtocol, snapshot: Snapshot, var
   const multiple = variant === 'global' ? cal.global_multiple : f.multiple;
   const breadth = variant === 'full' ? f.breadth_factor : 1;
   const growth = variant === 'category-nogrowth' ? 1 : f.growth_factor;
-  return Math.max(1, Math.round(p.tvl_usd * multiple * growth * f.maturity_factor * breadth));
+  return Math.max(1, Math.round(p.tvl_usd * multiple * f.chain_factor * growth * f.maturity_factor * breadth));
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is another protocol's pool. */
@@ -265,6 +302,8 @@ export interface BoardRow {
   model: {
     category_multiple: number;
     category_peers: number;
+    chain_multiple: number;
+    chain_peers: number;
     growth_factor: number;
     maturity_factor: number;
     breadth_factor: number;
@@ -287,6 +326,8 @@ export interface RadarRow {
   implied_value_usd: number;
   multiple: number;
   peers: number;
+  chain_factor: number;
+  chain_peers: number;
   growth_factor: number;
   maturity_factor: number;
   breadth_factor: number;
@@ -340,7 +381,7 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
 
   const scored = [...chosen.values()].map((p) => {
     const f = factorsOf(p, snapshot, cal);
-    const implied = Math.max(1, Math.round(p.tvl_usd * f.multiple * f.growth_factor * f.maturity_factor * f.breadth_factor));
+    const implied = Math.max(1, Math.round(p.tvl_usd * f.multiple * f.chain_factor * f.growth_factor * f.maturity_factor * f.breadth_factor));
     return { p, f, implied };
   });
   // A total order: implied value, then TVL, then slug. Two runs agree byte for byte.
@@ -364,6 +405,8 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
     model: {
       category_multiple: round4(s.f.multiple),
       category_peers: s.f.peers,
+      chain_multiple: round4(s.f.chain_factor),
+      chain_peers: s.f.chain_peers,
       growth_factor: round4(s.f.growth_factor),
       maturity_factor: round4(s.f.maturity_factor),
       breadth_factor: round4(s.f.breadth_factor),
@@ -508,6 +551,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       implied_value_usd: r.implied_value_usd,
       multiple: r.model.category_multiple,
       peers: r.model.category_peers,
+      chain_factor: r.model.chain_multiple,
+      chain_peers: r.model.chain_peers,
       growth_factor: r.model.growth_factor,
       maturity_factor: r.model.maturity_factor,
       breadth_factor: r.model.breadth_factor,
