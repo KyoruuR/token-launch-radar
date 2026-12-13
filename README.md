@@ -10,10 +10,24 @@ stayed as it is. The implied value is calibrated from the snapshot itself —
 each category's multiple is the median market-cap/TVL of that category's own
 live-token protocols, shrunk toward the global median by peer count, and a
 chain multiple applies the same calibration over each protocol's primary
-chain — then adjusted by the protocol's seven-day TVL growth and its age. The dashboard
+chain. A sublinear size factor, `(TVL / $100M)^-0.15`, then keeps value from
+scaling one-for-one with TVL: it is 1 at $100M, richer below that base and
+leaner above it, matching the snapshot's live-token pattern of smaller bases
+carrying higher market-cap/TVL ratios than the largest ones. Seven-day TVL
+growth and age adjust the result last. The dashboard
 shows the ranked board with the model's arithmetic per row, a detail view with
 the full breakdown and a seven-step farm plan per protocol, filters and sorts,
 and a separate live-token view priced by the market, never by the model.
+
+Model `radar-4` is
+`TVL x category multiple x chain multiple x (TVL / $100M)^-0.15 x growth factor x maturity factor`.
+On the snapshot's live-token protocols, scored without using each protocol's
+own market cap as an input, the size factor improved the local median
+`|log10(implied / actual)|` on both fixed halves (tune 0.4276 to 0.3812,
+holdout 0.4084 to 0.3910) and under leave-one-out calibration (tune 0.6740 to
+0.6275, holdout 0.6505 to 0.5635); the share priced within 2x rose from 32.8%
+to 41.4%, with the board's top five unchanged. The full experiment log is in
+`GRADELOG.md`.
 
 ## Run it
 

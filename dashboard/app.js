@@ -100,7 +100,8 @@
       'the board also carries the strongest early protocols below it. Click any row for its model breakdown and farm plan.'));
     var f = el('span', 'formula',
       'implied value = TVL x category multiple (median mcap/TVL of its live peers, ' + fmtX(DATA.global_multiple) +
-      ' global) x chain multiple x growth factor x maturity factor — model ' + DATA.model_version);
+      ' global) x chain multiple x size factor (TVL / $100M)^-0.15 x growth factor x maturity factor — model ' +
+      DATA.model_version + '. The size factor is sublinear: value rises with TVL, but not one-for-one.');
     append(head, f);
     var stats = el('div', 'stats');
     [
@@ -259,6 +260,7 @@
       ['TVL (snapshot)', fmtUsd(row.tvl_usd)],
       ['x category multiple (' + (row.peers > 0 ? row.peers + ' live peers' : 'global median, no live peers') + ')', fmtX(row.multiple)],
       ['x chain multiple (' + (row.chains.length > 0 ? row.chains[0] : 'no primary chain') + (row.chain_peers > 0 ? ', ' + row.chain_peers + ' live peers' : ', global pattern') + ')', fmtX(row.chain_factor)],
+      ['x size factor (sublinear TVL scale, (TVL / $100M)^-0.15)', fmtX(row.size_factor)],
       ['x growth factor (7d ' + fmtPct(row.change_7d) + ')', fmtX(row.growth_factor)],
       ['x maturity factor (age ' + fmtAge(row.age_days) + ')', fmtX(row.maturity_factor)],
     ];
@@ -302,7 +304,7 @@
     }
     var foot = el('footer');
     append(foot,
-      el('p', null, 'Model ' + DATA.model_version + ': the category multiple is the median market-cap/TVL of the category\u2019s own live-token protocols in this snapshot, shrunk toward the global median by peer count and clamped; the chain multiple is the same calibration over each protocol\u2019s primary chain, expressed against the global median; growth and maturity follow each protocol\u2019s seven-day change and age. No protocol is scored by name.'),
+      el('p', null, 'Model ' + DATA.model_version + ': the category multiple is the median market-cap/TVL of the category\u2019s own live-token protocols in this snapshot, shrunk toward the global median by peer count and clamped; the chain multiple is the same calibration over each protocol\u2019s primary chain, expressed against the global median; the size factor, (TVL / $100M)^-0.15, makes value sublinear in TVL because smaller live bases carry richer market-cap/TVL ratios than the largest bases; growth and maturity follow each protocol\u2019s seven-day change and age. No protocol is scored by name.'),
       el('p', null, 'Data: ' + DATA.source + '. A protocol here records no token; that is DefiLlama\u2019s record, not proof none exists.'));
     append(app, foot);
     var panel = detailPanel();

@@ -75,3 +75,37 @@ how many chains it spans.
   Steakhouse Financial detail now showing the chain multiple line
   (Base, 7 live peers, x1.045) with arithmetic that reconciles
   (2.75B x 1.145 x 1.045 x 0.987 x 0.875 = 2.84B), Lending filtered view.
+
+## Final pass (2026-12-13, before the 14 Dec deadline)
+
+One further mechanism was audited against radar-3: a sublinear TVL size
+factor, `(TVL / $100M)^-0.15`, applied after the category and chain
+multiples. It is exactly 1 at $100M of TVL, above 1 below that base and
+below 1 above it, so implied value rises with TVL but not one-for-one.
+Verified on the real entry code (`tools-local/final-grade.mjs` against
+`entry/lib/model.ts`, same tune/holdout split and LOO method as iteration 2):
+
+| Model | Tune | Holdout | LOO tune | LOO holdout | Within 2x |
+|---|---|---|---|---|---|
+| radar-3 | 0.4276 | 0.4084 | 0.6740 | 0.6505 | 32.8% |
+| radar-4 (+ size factor) | 0.3812 | 0.3910 | 0.6275 | 0.5635 | 41.4% |
+
+KEPT — it improves all four grades, and the board's top five is unchanged
+(Steakhouse Financial, Gauntlet, Nonce Capital, RockawayX, Hive Protocol).
+Final model (radar-4): implied = TVL x categoryMultiple (shrink 2) x
+chainFactor (primary chain, shrink 8, ratio to global, clamp 0.5..2) x
+sizeFactor ((TVL / $100M)^-0.15) x growthFactor x maturityFactor. The
+dashboard formula, detail breakdown and footer state the factor in words,
+and the breakdown carries its numeric line per protocol.
+
+## Pipeline grade (final pass, local)
+- Run: 0.40 s wall (budget 120 s), one pass, no network.
+- Determinism: two full runs of the final code, `diff -r` clean.
+- Gate self-check (all rows): PASS dashboard_files (3 files, 19,979 bytes),
+  board_file (178 rows), sorted_by_value, coverage 40/40, farm_steps,
+  screenshots (187 KB / 304 KB / 160 KB, 1440x1000), dossier_matches
+  (889,931 bytes).
+- Screenshots retaken from the radar-4 dashboard and opened and read by
+  eye: board formula naming the size factor, Steakhouse Financial detail
+  showing its size line (x0.608 at $2.75B TVL) with arithmetic that
+  reconciles to the $1.73B implied value, Lending filtered view.
